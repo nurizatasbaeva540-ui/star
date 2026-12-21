@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="ky">
+
+<head>
+    <meta charset="UTF-8">
+    <title>Interactive Winter AR Filter</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background: #000;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        .container {
+            position: relative;
+            width: 1280px;
+            height: 720px;
+            border-radius: 16px;
+            overflow: hidden;
+            box-shadow: 0 10px 40px rgba(255, 255, 255, 0.15);
+        }
+
+        video {
+            display: none;
+        }
+
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+        }
+
+        .controls {
+            position: absolute;
+            bottom: 25px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 12px;
+            background: rgba(20, 30, 45, 0.75);
+            backdrop-filter: blur(8px);
+            padding: 10px 20px;
+            border-radius: 30px;
+            border: 1px solid rgba(255, 255, 255, 0.25);
+            z-index: 10;
+        }
+
+        button {
+            background: rgba(255, 255, 255, 0.15);
+            color: #fff;
+            border: 1px solid rgba(255, 255, 255, 0.3);
+            padding: 8px 18px;
+            border-radius: 20px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 600;
+            transition: all 0.2s ease;
+        }
+
+        button.active {
+            background: #a8d8ff;
+            color: #0b192c;
+            border-color: #fff;
+            box-shadow: 0 0 12px rgba(168, 216, 255, 0.8);
+        }
+
+        button:hover {
+            background: rgba(255, 255, 255, 0.3);
+        }
+
+        .hint {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: #fff;
+            background: rgba(0, 0, 0, 0.5);
+            padding: 8px 18px;
+            border-radius: 20px;
+            font-size: 14px;
+            z-index: 10;
+            pointer-events: none;
+        }
+    </style>
+    <!-- MediaPipe Hands китепканалары -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+
+<body>
+
+    <div class="container">
+        <div class="hint" id="hintText">Сөөмөйүңүз менен музду тазалаңыз же жазыңыз ❄️</div>
+        <video id="video" playsinline></video>
+        <canvas id="mainCanvas" width="1280" height="720"></canvas>
+
+        <div class="controls">
+            <button id="btnWipe" class="active" onclick="setMode('wipe')">✋ Сүртүү (Wipe)</button>
+            <button id="btnHeart" onclick="setMode('heart')">🫶 Жүрөкчө (Heart)</button>
+            <button id="btnSnowman" onclick="setMode('snowman')">⛄ Кар киши (Snowman)</button>
+            <button onclick="resetFrost()">🔄 Кайра тоңдуруу</button>
+            <button onclick="clearObjects()">🗑️ Тазалоо</button>
+        </div>
+    </div>
+
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('mainCanvas');
+        const ctx = canvas.getContext('2d');
+        const hintText = document.getElementById('hintText');
+
+        // Кыроо (муз) катмары үчүн өзүнчө Canvas
+        const frostCanvas = document.createElement('canvas');
+        frostCanvas.width = 1280;
+        frostCanvas.height = 720;
+        const frostCtx = frostCanvas.getContext('2d');
+
+        // Режимдер: 'wipe' (сүртүү/жазуу), 'heart' (жүрөкчө), 'snowman' (кар киши)
+        let currentMode = 'wipe';
+        let prevFinger = null;
+
+        // Объекттердин тизмеси
+        let snowmen = [];
+        let hearts = [];
+        let snowflakes = [];
+        let lastSnowmanTime = 0;
+        let lastHeartTime = 0;
+
+        // Кар бүртүкчөлөрүн түзүү
+        for (let i = 0; i < 80; i++) {
+            snowflakes.push({
+                x: Math.random() * 1280,
+                y: Math.random() * 720,
+                r: Math.random() * 3 + 1.5,
+                speed: Math.random() * 1.5 + 0.5,
+                drift: Math.random() * 1 - 0.5
+            });
+        }
+
+        // Айнекке кыроо (муз) тартуу функциясы
+        function initFrost() {
+            frostCtx.globalCompositeOperation = 'source-over';
+            const grad = frostCtx.createRadialGradient(640, 360, 100, 640, 360, 750);
+            grad.addColorStop(0, 'rgba(225, 242, 255, 0.88)');
+            grad.addColorStop(1, 'rgba(190, 225, 250, 0.96)');
+            frostCtx.fillStyle = grad;
+            frostCtx.fillRect(0, 0, 1280, 720);
+
+            // Муздун текстурасы (майда кристаллдар)
+            for (let i = 0; i < 8000; i++) {
+                frostCtx.fillStyle = Math.random() > 0.5 ? 'rgba(255, 255, 255, 0.35)' : 'rgba(170, 210, 240, 0.25)';
+                frostCtx.fillRect(Math.random() * 1280, Math.random() * 720, 3, 3);
+            }
+
+            // Ортосунда кичинекей терезече ачып коюу
+            frostCtx.globalCompositeOperation = 'destination-out';
+            frostCtx.beginPath();
+            frostCtx.arc(640, 360, 160, 0, Math.PI * 2);
+            frostCtx.fill();
+        }
+
+        initFrost();
+
+        function resetFrost() {
+            initFrost();
+        }
+
+        function clearObjects() {
+            snowmen = [];
+            hearts = [];
+        }
+
+        function setMode(mode) {
+            currentMode = mode;
+            document.querySelectorAll('.controls button').forEach(b => b.classList.remove('active'));
+            if (mode === 'wipe') {
+                document.getElementById('btnWipe').classList.add('active');
+                hintText.innerText = "Сөөмөйүңүз менен музга жазыңыз же алаканыңыз менен сүртүңүз ✍️";
+            } else if (mode === 'heart') {
+                document.getElementById('btnHeart').classList.add('active');
+                hintText.innerText = "Эки колуңуз менен жүрөкчө жасаңыз 🫶";
+            } else if (mode === 'snowman') {
+                document.getElementById('btnSnowman').classList.add('active');
+                hintText.innerText = "Муштум түйүп кар киши жасаңыз, алакан менен чачыңыз ⛄";
+            }
+        }
+
+        // Музду сүртүү (манжа же алакан менен)
+        function eraseFrost(x, y, radius) {
+            frostCtx.globalCompositeOperation = 'destination-out';
+            const grad = frostCtx.createRadialGradient(x, y, radius * 0.3, x, y, radius);
+            grad.addColorStop(0, 'rgba(0,0,0,1)');
+            grad.addColorStop(1, 'rgba(0,0,0,0)');
+            frostCtx.fillStyle = grad;
+            frostCtx.beginPath();
+            frostCtx.arc(x, y, radius, 0, Math.PI * 2);
+            frostCtx.fill();
+        }
+
+        // Сызык кылып жазуу
+        function drawFrostLine(x1, y1, x2, y2, radius) {
+            frostCtx.globalCompositeOperation = 'destination-out';
+            frostCtx.lineCap = 'round';
+            frostCtx.lineWidth = radius * 2;
+            frostCtx.strokeStyle = 'rgba(0,0,0,0.95)';
+            frostCtx.beginPath();
+            frostCtx.moveTo(x1, y1);
+            frostCtx.lineTo(x2, y2);
+            frostCtx.stroke();
+        }
+
+        // Кар кишини тартуу
+        function drawSnowman(s) {
+            ctx.save();
+            ctx.translate(s.x, s.y);
+
+            // Эгер чачырап кетсе (алакан тийгенде)
+            const spread = s.shattered ? s.shatterProgress * 120 : 0;
+            const rot = s.shattered ? s.shatterProgress * 0.8 : 0;
+            ctx.globalAlpha = Math.max(0, 1 - s.shatterProgress);
+
+            // 1. Төмөнкү шар
+            ctx.save();
+            ctx.translate(-spread * 0.5, spread * 0.3);
+            drawSnowBall(0, 0, 55);
+            ctx.restore();
+
+            // 2. Ортоңку шар жана колдору
+            ctx.save();
+            ctx.translate(spread * 0.7, -85 - spread * 0.2);
+            ctx.rotate(rot);
+            drawSnowBall(0, 0, 40);
+            // Бутак колдор
+            ctx.strokeStyle = '#5c3a21';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.moveTo(-35, -5); ctx.lineTo(-75, -30);
+            ctx.moveTo(35, -5); ctx.lineTo(75, -30);
+            ctx.stroke();
+            // Топчулар
+            ctx.fillStyle = '#222';
+            ctx.beginPath(); ctx.arc(0, -10, 4, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.arc(0, 10, 4, 0, Math.PI * 2); ctx.fill();
+            ctx.restore();
+
+            // 3. Башы жана баш кийими
+            ctx.save();
+            ctx.translate(-spread * 0.4, -150 - spread * 0.8);
+            ctx.rotate(-rot * 1.5);
+            drawSnowBall(0, 0, 28);
+            // Көздөрү
+            ctx.fillStyle = '#111';
+            ctx.beginPath(); ctx.arc(-9, -5, 3.5, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.arc(9, -5, 3.5, 0, Math.PI * 2); ctx.fill();
+            // Сабиз мурун
+            ctx.fillStyle = '#ff7b00';
+            ctx.beginPath();
+            ctx.moveTo(0, 0); ctx.lineTo(22, 4); ctx.lineTo(0, 8);
+            ctx.fill();
+            // Топу (Шапка)
+            ctx.fillStyle = s.hatColor;
+            ctx.beginPath();
+            ctx.arc(0, -18, 24, Math.PI, 0);
+            ctx.fill();
+            ctx.fillStyle = '#fff';
+            ctx.beginPath(); ctx.arc(0, -44, 7, 0, Math.PI * 2); ctx.fill();
+            ctx.restore();
+
+            ctx.restore();
+        }
+
+        function drawSnowBall(x, y, r) {
+            const grad = ctx.createRadialGradient(x - r * 0.3, y - r * 0.3, r * 0.1, x, y, r);
+            grad.addColorStop(0, '#ffffff');
+            grad.addColorStop(0.7, '#e6f2ff');
+            grad.addColorStop(1, '#b8d8f8');
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.arc(x, y, r, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        // Муз жүрөкчө тартуу (эрип тамчылаган эффекти менен)
+        function drawIceHeart(h) {
+            ctx.save();
+            ctx.translate(h.x, h.y);
+            ctx.scale(h.scale, h.scale);
+            ctx.globalAlpha = h.alpha;
+
+            ctx.beginPath();
+            ctx.moveTo(0, 15);
+            ctx.bezierCurveTo(0, -15, -45, -15, -45, 15);
+            ctx.bezierCurveTo(-45, 45, 0, 65, 0, 85);
+            ctx.bezierCurveTo(0, 65, 45, 45, 45, 15);
+            ctx.bezierCurveTo(45, -15, 0, -15, 0, 15);
+            ctx.closePath();
+
+            // Тунук муз сымал толтуруу
+            const grad = ctx.createLinearGradient(-40, -10, 40, 80);
+            grad.addColorStop(0, 'rgba(255, 255, 255, 0.65)');
+            grad.addColorStop(0.5, 'rgba(200, 235, 255, 0.3)');
+            grad.addColorStop(1, 'rgba(255, 255, 255, 0.75)');
+            ctx.fillStyle = grad;
+            ctx.fill();
+
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+            ctx.stroke();
+
+            // Эриген тамчылар
+            ctx.fillStyle = 'rgba(230, 245, 255, 0.8)';
+            ctx.beginPath();
+            ctx.arc(-15, 65 + h.drip, 3, 0, Math.PI * 2);
+            ctx.arc(10, 75 + h.drip * 1.3, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.restore();
+        }
+
+        // Манжалардын абалын аныктоо (муштумбу же ачык алаканбы)
+        function getHandState(landmarks) {
+            const tips = [8, 12, 16, 20];
+            const pips = [6, 10, 14, 18];
+            let extended = 0;
+            for (let i = 0; i < 4; i++) {
+                if (landmarks[tips[i]].y < landmarks[pips[i]].y) extended++;
+            }
+            if (extended === 0) return 'fist'; // Муштум
+            if (extended === 1 && landmarks[8].y < landmarks[6].y) return 'point'; // Сөөмөй
+            if (extended >= 4) return 'open'; // Ачык алакан
+            return 'other';
+        }
+
+        // MediaPipe натыйжаларын иштетүү
+        function onResults(results) {
+            ctx.save();
+            // Камераны күзгүдөй (зеркально) кылып буруу
+            ctx.translate(canvas.width, 0);
+            ctx.scale(-1, 1);
+            ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
+            ctx.restore();
+
+            // Кыроо катмарын үстүнө коюу
+            ctx.drawImage(frostCanvas, 0, 0);
+
+            // Кар бүртүкчөлөрүн анимациялоо
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+            snowflakes.forEach(f => {
+                f.y += f.speed;
+                f.x += f.drift;
+                if (f.y > 720) { f.y = 0; f.x = Math.random() * 1280; }
+                ctx.beginPath();
+                ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+                ctx.fill();
+            });
+
+            // Колдорду талдоо
+            const handsList = results.multiHandLandmarks || [];
+
+            if (handsList.length > 0) {
+                // 1-режим: Сүртүү жана жазуу
+                if (currentMode === 'wipe') {
+                    const hand = handsList[0];
+                    const state = getHandState(hand);
+                    // Координаталарды күзгүгө ылайыкташтыруу (1 - x)
+                    const indexX = (1 - hand[8].x) * canvas.width;
+                    const indexY = hand[8].y * canvas.height;
+                    const palmX = (1 - hand[9].x) * canvas.width;
+                    const palmY = hand[9].y * canvas.height;
+
+                    if (state === 'open') {
+                        eraseFrost(palmX, palmY, 95); // Алакан менен чоң сүртүү
+                        prevFinger = null;
+                    } else {
+                        if (prevFinger) {
+                            drawFrostLine(prevFinger.x, prevFinger.y, indexX, indexY, 14);
+                        } else {
+                            eraseFrost(indexX, indexY, 14);
+                        }
+                        prevFinger = { x: indexX, y: indexY };
+                    }
+                }
+
+                // 2-режим: Кар киши жасоо жана чачуу
+                if (currentMode === 'snowman') {
+                    handsList.forEach(hand => {
+                        const state = getHandState(hand);
+                        const hx = (1 - hand[9].x) * canvas.width;
+                        const hy = hand[9].y * canvas.height;
+
+                        // Муштум түйсө кар киши пайда болот
+                        if (state === 'fist' && Date.now() - lastSnowmanTime > 1200) {
+                            const colors = ['#ff5964', '#35a7ff', '#ffbe0b', '#8338ec'];
+                            snowmen.push({
+                                x: hx,
+                                y: hy + 80,
+                                hatColor: colors[Math.floor(Math.random() * colors.length)],
+                                shattered: false,
+                                shatterProgress: 0
+                            });
+                            lastSnowmanTime = Date.now();
+                        }
+
+                        // Алакан тийсе кар киши чачырап кетет
+                        if (state === 'open') {
+                            snowmen.forEach(s => {
+                                if (!s.shattered && Math.hypot(s.x - hx, (s.y - 70) - hy) < 130) {
+                                    s.shattered = true;
+                                }
+                            });
+                        }
+                    });
+                }
+
+                // 3-режим: Эки кол менен жүрөкчө жасоо
+                if (currentMode === 'heart' && handsList.length === 2) {
+                    const h1 = handsList[0];
+                    const h2 = handsList[1];
+                    // Сөөмөйлөрдүн учтары (8) жана баш бармактар (4) жакындашканда
+                    const distIndex = Math.hypot(h1[8].x - h2[8].x, h1[8].y - h2[8].y);
+                    const distThumb = Math.hypot(h1[4].x - h2[4].x, h1[4].y - h2[4].y);
+
+                    if (distIndex < 0.08 && distThumb < 0.08 && Date.now() - lastHeartTime > 1000) {
+                        const centerX = (1 - (h1[8].x + h2[8].x) / 2) * canvas.width;
+                        const centerY = ((h1[8].y + h2[8].y) / 2) * canvas.height;
+                        hearts.push({
+                            x: centerX,
+                            y: centerY,
+                            scale: 0.2,
+                            alpha: 1,
+                            drip: 0
+                        });
+                        lastHeartTime = Date.now();
+                    }
+                }
+            } else {
+                prevFinger = null;
+            }
+
+            // Кар кишилерди жаңыртуу жана тартуу
+            snowmen.forEach(s => {
+                if (s.shattered) s.shatterProgress += 0.04;
+                drawSnowman(s);
+            });
+            snowmen = snowmen.filter(s => s.shatterProgress < 1);
+
+            // Жүрөкчөлөрдү жаңыртуу жана тартуу
+            hearts.forEach(h => {
+                if (h.scale < 1.2) h.scale += 0.05;
+                h.y -= 0.6;
+                h.drip += 0.4;
+                h.alpha -= 0.008;
+                drawIceHeart(h);
+            });
+            hearts = hearts.filter(h => h.alpha > 0);
+        }
+
+        // MediaPipe Hands ишке киргизүү
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+
+        hands.onResults(onResults);
+
+        const camera = new Camera(video, {
+            onFrame: async () => {
+                await hands.send({ image: video });
+            },
+            width: 1280,
+            height: 720
+        });
+        camera.start();
+    </script>
+
+</body>
+
+</html>
